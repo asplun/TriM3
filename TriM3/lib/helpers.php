@@ -2449,6 +2449,18 @@ function tri3_qiniu_sign_url($url)
      * 两者都配置才启用 → 未配置的站点自动跳过，不影响其它安装 */
     $triHost = (string) @parse_url($url, PHP_URL_HOST);
     $dogeKey = trim((string) tri_opt('dogyunKey', ''));
+    /* 主题设置里没单独填 dogyunKey 时复用 DogYunUrlAuth 插件的密钥。
+       否则这里的签名是空操作：后台编辑器上传后拿到的是未签名地址，
+       CDN 直接 403，缩略图与正文图片都不显示。 */
+    if ($dogeKey === '') {
+        try {
+            $triDogePlug = Helper::options()->plugin('DogYunUrlAuth');
+            if ($triDogePlug && !empty($triDogePlug->enable) && !empty($triDogePlug->primaryKey)) {
+                $dogeKey = trim((string) $triDogePlug->primaryKey);
+            }
+        } catch (Throwable $e) {
+        }
+    }
     $dogeDomains = array();
     foreach (array((string) tri_opt('qiniuDomain', ''), (string) tri_opt('albumApiDomain', '')) as $triDU) {
         $triDU = trim($triDU);

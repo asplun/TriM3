@@ -188,18 +188,43 @@ function tri3_admin_editor_upload(): void
         btn.parentNode.insertBefore(upBox, btn.nextSibling);
         return upBox;
     }
-    function insImg(url) {
-        var ta = document.getElementById('text');
-        if (!ta) { return; }
+    /* 图床返回的是带时效的签名地址（auth_key / _upt）。正文只存去掉签名的规范地址，
+       前台输出时会重新签名；否则签名一过期，文章里的图片就永久 403。 */
+    function canonicalUrl(u) {
+        /* 不能用 URLSearchParams：七牛图片处理参数是 imageView2/0/w/800/... 这种
+           非标准 query，重新序列化会把 / 编码成 %2F，处理链直接失效。 */
+        var s = String(u);
+        var hash = '';
+        var hi = s.indexOf('#');
+        if (hi !== -1) { hash = s.slice(hi); s = s.slice(0, hi); }
+        var qi = s.indexOf('?');
+        if (qi === -1) { return s + hash; }
+        var base = s.slice(0, qi);
+        var keep = [];
+        s.slice(qi + 1).split('&').forEach(function (kv) {
+            if (kv === '') { return; }
+            if (/^(auth_key|_upt)=/.test(kv)) { return; }
+            keep.push(kv);
+        });
+        return base + (keep.length ? '?' + keep.join('&') : '') + hash;
+    }
+    function editorEl() { return document.getElementById('text'); }
+    function insertMarkdown(md) {
+        var ta = editorEl();
+        if (!ta || !md) { return false; }
         var v = ta.value, s = ta.selectionStart || 0, e = ta.selectionEnd || 0;
-        var tag = '![](' + url + ')';
-        ta.value = v.substring(0, s) + tag + v.substring(e);
-        ta.selectionStart = ta.selectionEnd = s + tag.length;
+        var pad = (s > 0 && v.charAt(s - 1) !== '\\n') ? '\\n' : '';
+        var text = pad + md + '\\n';
+        ta.value = v.substring(0, s) + text + v.substring(e);
+        ta.selectionStart = ta.selectionEnd = s + text.length;
         ta.focus();
         if (typeof ta.dispatchEvent === 'function') {
             ta.dispatchEvent(new Event('input', { bubbles: true }));
         }
+        return true;
     }
+    /* 不依赖签名也能插入：老代码/其它调用点继续可用 */
+    function insImg(url) { insertMarkdown('![](' + canonicalUrl(url) + ')'); }
     function newItem(fname) {
         var it = document.createElement('span');
         it.title = fname || '';
@@ -207,8 +232,11 @@ function tri3_admin_editor_upload(): void
         it.innerHTML = '<i class="ri-loader-4-line" style="font-size:18px;color:#6750a4;animation:triUpRot 1s linear infinite"></i>';
         return it;
     }
-    function markDone(it, url) {
-        it.innerHTML = '<img src="' + url + '" alt="" style="width:100%;height:100%;object-fit:cover;display:block"><i class="ri-close-circle-fill" style="position:absolute;top:2px;right:2px;font-size:15px;color:#fff;background:rgba(0,0,0,.55);border-radius:50%;padding:1px;opacity:0;transition:opacity .15s ease"></i>';
+    function markDone(it, preview, md) {
+        /* 缩略图用签名地址（立即可见），拖进正文的是去签名的规范地址 */
+        it.draggable = true;
+        it.title = (it.title || '') + '（点击或拖到正文插入）';
+        it.innerHTML = '<img src="' + preview + '" alt="" draggable="false" style="width:100%;height:100%;object-fit:cover;display:block;pointer-events:none"><i class="ri-close-circle-fill" style="position:absolute;top:2px;right:2px;font-size:15px;color:#fff;background:rgba(0,0,0,.55);border-radius:50%;padding:1px;opacity:0;transition:opacity .15s ease"></i>';
         it.style.background = 'transparent';
         it.addEventListener('mouseenter', function () {
             var d = it.querySelector('.ri-close-circle-fill');
@@ -222,67 +250,108 @@ function tri3_admin_editor_upload(): void
             it.style.transform = '';
             it.style.boxShadow = '';
         });
+        it.addEventListener('dragstart', function (ev) {
+            if (!ev.dataTransfer) { return; }
+            ev.dataTransfer.effectAllowed = 'copy';
+            ev.dataTransfer.setData('text/plain', md);
+        });
         it.addEventListener('click', function (ev) {
             if (ev.target.classList && ev.target.classList.contains('ri-close-circle-fill')) { it.remove(); return; }
-            insImg(url);
+            insertMarkdown(md);
             if (window.toast) { toast('已插入编辑器'); }
         });
     }
     var upStyle = document.createElement('style');
     upStyle.textContent = '@keyframes triUpRot{to{transform:rotate(360deg)}}';
     document.head.appendChild(upStyle);
+    /* 统一上传：select 选文件 / 拖入正文 都走这里。insertAfter=true 时上传完直接插入光标处 */
+    function uploadFiles(files, insertAfter) {
+        var list = Array.prototype.slice.call(files || []).filter(function (f) {
+            return f && f.type && f.type.indexOf('image/') === 0;
+        });
+        if (!list.length) { return; }
+        ensureUpBox();
+        var ot = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '上传中…';
+        var i = 0;
+        var mdAll = [];
+        (function next() {
+            if (i >= list.length) {
+                btn.disabled = false;
+                btn.textContent = ot;
+                if (insertAfter && mdAll.length) { insertMarkdown(mdAll.join('\\n')); }
+                return;
+            }
+            var f = list[i];
+            var idx = i + 1;
+            i += 1;
+            var fd = new FormData();
+            fd.append('file', f);
+            btn.textContent = '上传中 ' + idx + '/' + list.length;
+            var it = newItem(f.name);
+            upBox.appendChild(it);
+            fetch(API, { method: 'POST', body: fd, credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (j) {
+                    if (j && j.ok) {
+                        var u = j.url || (j.urls && j.urls[0]) || '';
+                        if (!u) { it.remove(); if (window.toast) { toast('上传返回地址为空'); } next(); return; }
+                        var md = '![](' + canonicalUrl(u) + ')';
+                        markDone(it, u, md);
+                        mdAll.push(md);
+                        if (window.toast && idx === list.length) { toast('全部上传完成'); }
+                    } else {
+                        it.remove();
+                        if (window.toast) { toast((j && j.msg) || '上传失败'); }
+                    }
+                    next();
+                })
+                .catch(function () {
+                    it.remove();
+                    if (window.toast) { toast('上传失败，请检查图床配置'); }
+                    next();
+                });
+        })();
+    }
     btn.onclick = function () {
         var inp = document.createElement('input');
         inp.type = 'file';
         inp.accept = 'image/*';
         inp.multiple = true;
         inp.onchange = function () {
-            inp.remove();
             var files = Array.prototype.slice.call(inp.files || []);
-            if (!files.length) { return; }
-            ensureUpBox();
-            var ot = btn.textContent;
-            btn.disabled = true;
-            btn.textContent = '上传中…';
-            var i = 0;
-            (function next() {
-                if (i >= files.length) {
-                    btn.disabled = false;
-                    btn.textContent = ot;
-                    return;
-                }
-                var f = files[i];
-                var idx = i + 1;
-                i += 1;
-                var fd = new FormData();
-                fd.append('file', f);
-                btn.textContent = '上传中 ' + idx + '/' + files.length;
-                var it = newItem(f.name);
-                upBox.appendChild(it);
-                fetch(API, { method: 'POST', body: fd, credentials: 'same-origin' })
-                    .then(function (r) { return r.json(); })
-                    .then(function (j) {
-                        if (j && j.ok) {
-                            var u = j.url || (j.urls && j.urls[0]) || '';
-                            if (!u) { it.remove(); if (window.toast) { toast('上传返回地址为空'); } next(); return; }
-                            markDone(it, u);
-                            if (window.toast && idx === files.length) { toast('全部上传完成'); }
-                        } else {
-                            it.remove();
-                            if (window.toast) { toast((j && j.msg) || '上传失败'); }
-                        }
-                        next();
-                    })
-                    .catch(function () {
-                        it.remove();
-                        if (window.toast) { toast('上传失败，请检查图床配置'); }
-                        next();
-                    });
-            })();
+            inp.remove();
+            uploadFiles(files, false);
         };
         document.body.appendChild(inp);
         inp.click();
     };
+
+    /* 正文拖放：拖缩略图进来 → 插入 Markdown；拖本地图片进来 → 上传后插入 */
+    function bindEditorDrop() {
+        var ta = editorEl();
+        if (!ta || ta.__tri3DropBound) { return; }
+        ta.__tri3DropBound = 1;
+        ta.addEventListener('dragover', function (e) { e.preventDefault(); });
+        ta.addEventListener('drop', function (e) {
+            var dt = e.dataTransfer;
+            if (!dt) { return; }
+            var md = dt.getData('text/plain') || '';
+            if (md.indexOf('![') !== -1) {
+                e.preventDefault();
+                insertMarkdown(md);
+                return;
+            }
+            if (dt.files && dt.files.length) {
+                e.preventDefault();
+                uploadFiles(dt.files, true);
+            }
+        });
+    }
+    bindEditorDrop();
+    /* 附件面板/编辑器异步重建后补绑一次 */
+    setTimeout(bindEditorDrop, 800);
 })();
 </script>
 TRIHTML;
