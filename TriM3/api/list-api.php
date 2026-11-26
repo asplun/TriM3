@@ -25,7 +25,7 @@ if (!defined('__TYPECHO_ROOT_URL__')) {
 
 \Widget\Init::alloc();
 
-/* Apply Typecho content filters to this standalone response fragment. */
+/* Let Typecho content filters process this standalone fragment before it is sent. */
 ob_start(function ($triApiHtml) {
     $triFiltered = \Widget\Base\Contents::pluginHandle()->filter(
         'filter',

@@ -55,7 +55,10 @@ function themeInit($archive): void
 
 function themeConfigHandle($settings, $isInit): void
 {
+    $db = Typecho\Db::get();
     $theme = (string) Helper::options()->theme;
+
+    /* 仅处理本主题的设置；切到别的主题时不要写入 TriM3 的设置行 */
     if ($theme !== 'TriM3') {
         if (!$isInit && function_exists('tri_redis_invalidate')) {
             tri_redis_invalidate(['page', 'fusion', 'moments', 'albums', 'remote', 'weather', 'geo', 'comments', 'widgets'], 'theme settings updated');
@@ -63,7 +66,6 @@ function themeConfigHandle($settings, $isInit): void
         return;
     }
     $name = 'theme:' . $theme;
-    $db = Typecho\Db::get();
     $backupName = 'tri3_theme_settings';
     $backupRow = $db->fetchRow($db->select()->from('table.options')->where('name = ?', $backupName));
     $backup = ($backupRow && isset($backupRow['value'])) ? json_decode((string) $backupRow['value'], true) : array();
@@ -71,9 +73,12 @@ function themeConfigHandle($settings, $isInit): void
     $row = $db->fetchRow($db->select()->from('table.options')->where('name = ?', $name));
     $current = ($row && isset($row['value'])) ? json_decode((string) $row['value'], true) : array();
     if (!is_array($current)) { $current = array(); }
-    $merged = $isInit
-        ? array_merge(is_array($settings) ? $settings : array(), $backup)
-        : array_merge($current, is_array($settings) ? $settings : array());
+
+    if ($isInit) {
+        $merged = array_merge(is_array($settings) ? $settings : array(), $backup);
+    } else {
+        $merged = array_merge($current, is_array($settings) ? $settings : array());
+    }
     $json = json_encode($merged, JSON_UNESCAPED_UNICODE);
     foreach (array($name, $backupName) as $key) {
         $saved = $db->fetchRow($db->select()->from('table.options')->where('name = ?', $key));

@@ -283,17 +283,20 @@ case 'save_settings':
         $triScanned = count($triList);
         $triStale = $triS['last'] ? (int) floor((time() - $triS['last']) / 86400) : 999;
         $triCover = 0; $triNeed = 0;
-        foreach ($triList as $triOne) {
-            $triWarm = true;
-            foreach (tri3_img_pipeline_widths() as $triW) {
-                $triFmt = (string) tri_opt('imgWebpEnable', '1') === '1' ? 'webp' : 'jpeg';
-                $triQ = max(30, min(95, (int) tri_opt('imgDefaultQ', '80')));
-                if (!is_file(tri3_img_cache_file($triCacheDir, $triOne, $triW, false, $triFmt, $triQ))) {
-                    $triWarm = false;
-                    break;
+        if (is_file(dirname(__DIR__) . '/lib/img-pipeline.php')) {
+            foreach ($triList as $triOne) {
+                if (!tri_imgcache_needs_proxy($triOne)) { continue; }
+                $triWarm = true;
+                foreach (tri3_img_pipeline_widths() as $triW) {
+                    $triFmt = (string) tri_opt('imgWebpEnable', '1') === '1' ? 'webp' : 'jpeg';
+                    $triQ = max(30, min(95, (int) tri_opt('imgDefaultQ', '80')));
+                    if (!is_file(tri3_img_cache_file($triCacheDir, $triOne, $triW, false, $triFmt, $triQ))) {
+                        $triWarm = false;
+                        break;
+                    }
                 }
+                if ($triWarm) { $triCover++; } else { $triNeed++; }
             }
-            if ($triWarm) { $triCover++; } else { $triNeed++; }
         }
         echo json_encode(['ok' => true, 'cover' => $triCover, 'need' => $triNeed, 'files' => $triS['files'], 'bytes' => $triS['bytes'],
             'last' => $triS['last'] ? date('Y-m-d H:i', $triS['last']) : '从未生成', 'total' => $triNeed,
